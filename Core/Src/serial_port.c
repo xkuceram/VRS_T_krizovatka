@@ -4,15 +4,21 @@
 #error "Velkosti bufferov musia byt mocniny 2"
 #endif
 
+#define RX_MARK_LOST  0x100U                /* znacka straty dat (mimo rozsahu bajtu 0x00 - 0xFF) */
+
 static UART_HandleTypeDef *port_uart = NULL;
 
 /* ---------------------------------------------------------------------------
- * Prijem: prerusenie zapisuje rx_head, hlavna slucka zapisuje rx_tail
+ * Prijem: prerusenie zapisuje rx_head, hlavna slucka zapisuje rx_tail.
+ * Polozky su 16-bitove, aby sa popri bajtoch dala ulozit aj znacka straty.
+ * Bajty mozu obsadit najviac RX_SIZE - 1 poloziek, posledne miesto je
+ * vyhradene pre znacku straty, aby sa vzdy dala vlozit.
  * ------------------------------------------------------------------------- */
-static uint8_t rx_buf[SERIAL_PORT_RX_SIZE];
-static volatile uint32_t rx_head = 0;      /* sem zapise dalsi bajt prerusenie */
+static uint16_t rx_buf[SERIAL_PORT_RX_SIZE];
+static volatile uint32_t rx_head = 0;      /* sem zapise dalsiu polozku prerusenie */
 static volatile uint32_t rx_tail = 0;      /* odtialto cita hlavna slucka */
-static volatile uint32_t rx_dropped = 0;
+static volatile bool rx_discard = false;   /* zahadzuje sa zvysok poskodeneho riadka */
+static volatile uint32_t rx_lost_count = 0;
 static uint8_t rx_byte;                    /* sem HAL prijme jeden bajt */
 
 /* ---------------------------------------------------------------------------
@@ -27,6 +33,44 @@ static volatile bool tx_busy = false;
 static void rx_start(void)
 {
     (void)HAL_UART_Receive_IT(port_uart, &rx_byte, 1U);
+}
+
+/* Vola sa z prerusenia: data sa stratili. Vlozi znacku a zacne zahadzovat
+ * zvysok riadka. Pocas zahadzovania sa druha znacka nevklada. */
+static void rx_mark_lost(void)
+{
+    rx_lost_count = rx_lost_count + 1U;
+    if (!rx_discard)
+    {
+        if ((rx_head - rx_tail) < SERIAL_PORT_RX_SIZE)
+        {
+            rx_buf[rx_head & (SERIAL_PORT_RX_SIZE - 1U)] = (uint16_t)RX_MARK_LOST;
+            rx_head = rx_head + 1U;
+        }
+        rx_discard = true;
+    }
+}
+
+/* Vola sa z prerusenia pre kazdy prijaty bajt */
+static void rx_store(uint8_t b)
+{
+    if (rx_discard)
+    {
+        if (b == (uint8_t)'\r' || b == (uint8_t)'\n')
+        {
+            rx_discard = false;                     /* hranica riadka: dalej sa prijima normalne */
+        }
+        return;
+    }
+    if ((rx_head - rx_tail) < (SERIAL_PORT_RX_SIZE - 1U))
+    {
+        rx_buf[rx_head & (SERIAL_PORT_RX_SIZE - 1U)] = b;
+        rx_head = rx_head + 1U;
+    }
+    else
+    {
+        rx_mark_lost();                             /* plny buffer, bajt sa stratil */
+    }
 }
 
 /* Spusti odoslanie suvisleho useku od tx_tail. Vola sa so zakazanymi preruseniami
@@ -61,35 +105,43 @@ void SerialPort_Init(UART_HandleTypeDef *huart)
     rx_head = rx_tail = 0;
     tx_head = tx_tail = 0;
     tx_busy = false;
-    rx_dropped = 0;
+    rx_discard = false;
+    rx_lost_count = 0;
     rx_start();
 }
 
-bool SerialPort_ReadChar(char *c)
+SerialPortRx SerialPort_Read(char *c)
 {
     if (rx_tail == rx_head)
     {
-        return false;
+        return SERIAL_PORT_RX_EMPTY;
     }
-    *c = (char)rx_buf[rx_tail & (SERIAL_PORT_RX_SIZE - 1U)];
+    const uint16_t item = rx_buf[rx_tail & (SERIAL_PORT_RX_SIZE - 1U)];
     rx_tail = rx_tail + 1U;
-    return true;
+    if (item == (uint16_t)RX_MARK_LOST)
+    {
+        return SERIAL_PORT_RX_LOST;
+    }
+    *c = (char)item;
+    return SERIAL_PORT_RX_CHAR;
 }
 
-size_t SerialPort_Write(const char *data, size_t len)
+size_t SerialPort_TxFree(void)
 {
-    size_t written = 0;
+    return (size_t)(SERIAL_PORT_TX_SIZE - (tx_head - tx_tail));
+}
 
-    if (port_uart == NULL)
+bool SerialPort_Write(const char *data, size_t len)
+{
+    if (port_uart == NULL || len > SerialPort_TxFree())
     {
-        return 0;
+        return false;                               /* nezmesti sa cele - nezapise sa nic */
     }
-    /* volne miesto: tx_tail moze medzitym iba narastat, takze odhad je bezpecny */
-    while (written < len && (tx_head - tx_tail) < SERIAL_PORT_TX_SIZE)
+    for (size_t i = 0; i < len; i++)
     {
-        tx_buf[tx_head & (SERIAL_PORT_TX_SIZE - 1U)] = (uint8_t)data[written++];
-        tx_head = tx_head + 1U;
+        tx_buf[(tx_head + i) & (SERIAL_PORT_TX_SIZE - 1U)] = (uint8_t)data[i];
     }
+    tx_head = tx_head + (uint32_t)len;              /* data su v buffri az po skopirovani */
 
     /* kratko zakazeme prerusenia, aby sa odosielanie nespustilo dvakrat
      * (hlavna slucka aj TxCpltCallback by naraz videli tx_busy == false) */
@@ -103,13 +155,12 @@ size_t SerialPort_Write(const char *data, size_t len)
     {
         __enable_irq();
     }
-
-    return written;
+    return true;
 }
 
-uint32_t SerialPort_RxDropped(void)
+uint32_t SerialPort_RxLostCount(void)
 {
-    return rx_dropped;
+    return rx_lost_count;
 }
 
 /* ---------------------------------------------------------------------------
@@ -123,15 +174,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
     {
         return;
     }
-    if ((rx_head - rx_tail) < SERIAL_PORT_RX_SIZE)
-    {
-        rx_buf[rx_head & (SERIAL_PORT_RX_SIZE - 1U)] = rx_byte;
-        rx_head = rx_head + 1U;
-    }
-    else
-    {
-        rx_dropped = rx_dropped + 1U;               /* plny buffer, bajt sa zahodi */
-    }
+    rx_store(rx_byte);
     rx_start();                                     /* hned cakame na dalsi bajt */
 }
 
@@ -151,7 +194,9 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
     {
         return;
     }
-    /* Pri chybe (napr. pretecenie ORE, chyba ramca FE) HAL ukonci prijem.
-     * Bez opatovneho spustenia by zariadenie prestalo prijimat prikazy. */
+    /* Pri chybe (napr. pretecenie ORE, chyba ramca FE) sa bajt stratil alebo je
+     * poskodeny. Rozpracovany riadok sa zneplatni a HAL prijem znova spusti,
+     * inak by zariadenie prestalo prijimat prikazy. */
+    rx_mark_lost();
     rx_start();
 }

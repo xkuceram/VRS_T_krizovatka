@@ -29,6 +29,7 @@
 #include "traffic_serial.h"
 #include "traffic_serial_link.h"
 #include "serial_port.h"
+#include "serial_service.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -75,21 +76,6 @@ static void apply_signals(const TrafficSignals *signals)
     .c_s_on = signals->c_s_on
   };
   TrafficGpio_ApplyOutputs(&outputs);
-}
-
-/* Prijate znaky z terminalu -> protokol -> automat, odpoved sa odosle na pozadi */
-static void process_serial(void)
-{
-  char c;
-  while (SerialPort_ReadChar(&c))
-  {
-    char reply[TRAFFIC_SERIAL_REPLY_MAX];
-    const size_t n = TrafficSerial_PutChar(c, reply, sizeof reply);
-    if (n > 0U)
-    {
-      (void)SerialPort_Write(reply, n);
-    }
-  }
 }
 
 /* USER CODE END 0 */
@@ -143,7 +129,7 @@ int main(void)
     const uint32_t now_ms = HAL_GetTick();
     TrafficInputs_Update(now_ms);
     TrafficFsm_Update(now_ms, TrafficInputs_IsCarPresent(), TrafficInputs_TakePedestrianPress());
-    process_serial();
+    SerialService_Poll();   /* prikazy z terminalu -> protokol -> automat, odpoved na pozadi */
   }
   /* USER CODE END 3 */
 }
