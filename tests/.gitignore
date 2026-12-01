@@ -4,3 +4,5 @@ test_traffic_serial
 test_traffic_serial.exe
 test_serial_fsm
 test_serial_fsm.exe
+test_serial_port
+test_serial_port.exe

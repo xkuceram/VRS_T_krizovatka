@@ -2,7 +2,7 @@
 CC ?= gcc
 CFLAGS = -std=c99 -Wall -Wextra -Wpedantic -I../Core/Inc
 
-TESTS = test_traffic_fsm test_traffic_serial test_serial_fsm
+TESTS = test_traffic_fsm test_traffic_serial test_serial_fsm test_serial_port
 
 all: test
 
@@ -22,7 +22,12 @@ SERIAL_FSM_SRC = ../Core/Src/traffic_serial.c ../Core/Src/traffic_serial_link.c 
 test_serial_fsm: test_serial_fsm.c $(SERIAL_FSM_SRC) ../Core/Inc/traffic_serial.h ../Core/Inc/traffic_serial_link.h ../Core/Inc/traffic_fsm.h
 	$(CC) $(CFLAGS) test_serial_fsm.c $(SERIAL_FSM_SRC) -o $@
 
+# serial_port pouziva HAL - na PC ho nahradza tests/stubs/stm32f3xx_hal.h
+SERIAL_PORT_SRC = ../Core/Src/serial_port.c ../Core/Src/serial_service.c ../Core/Src/traffic_serial.c
+test_serial_port: test_serial_port.c $(SERIAL_PORT_SRC) ../Core/Inc/serial_port.h ../Core/Inc/serial_service.h ../Core/Inc/traffic_serial.h stubs/stm32f3xx_hal.h
+	$(CC) $(CFLAGS) -Istubs test_serial_port.c $(SERIAL_PORT_SRC) -o $@
+
 clean:
-	rm -f test_traffic_fsm test_traffic_fsm.exe test_traffic_serial test_traffic_serial.exe test_serial_fsm test_serial_fsm.exe
+	rm -f test_traffic_fsm test_traffic_fsm.exe test_traffic_serial test_traffic_serial.exe test_serial_fsm test_serial_fsm.exe test_serial_port test_serial_port.exe
 
 .PHONY: all test clean
