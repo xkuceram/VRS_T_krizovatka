@@ -304,6 +304,25 @@ static void test_nul_byte(void)
     CHECK(calls_signal == 1, "po riadku s 0x00 sa ma dalsi platny prikaz vykonat");
 }
 
+static void test_line_lost(void)
+{
+    char reply[TRAFFIC_SERIAL_REPLY_MAX];
+
+    printf("\nStrata dat pri prijme (TrafficSerial_LineLost) -> ERR SYNTAX, automat sa nevola\n");
+    reset_fake();
+    send("SET A");                                   /* rozpracovany riadok */
+    size_t n = TrafficSerial_LineLost(reply, sizeof reply);
+    printf("  SET A + strata  ->  ");
+    print_escaped(reply);
+    printf("\n");
+    CHECK(n == strlen("ERR SYNTAX\r\n") && strcmp(reply, "ERR SYNTAX\r\n") == 0, "ocakavane ERR SYNTAX");
+    expect("_S GREEN\n", "ERR SYNTAX\r\n");          /* zvysok (ak by prisiel) sa nespoji s 'SET A' */
+    CHECK(calls_signal == 0, "poskodeny riadok sa nesmie odovzdat automatu");
+    expect("SET A GREEN\n", "OK\r\n");
+    CHECK(TrafficSerial_LineLost(reply, 10U) == 0U, "pri malom buffri sa nema nic zapisat");
+    expect("STATUS\n", "OK MODE=CONTROL NEXT=- READY=1 A=RED A_S=OFF B_R=RED B_D=RED C=RED C_S=OFF P=RED CAR_C=0 P_REQ=0\r\n");
+}
+
 static void test_no_handlers(void)
 {
     printf("\nBez zaregistrovaneho automatu (NULL)\n");
@@ -359,6 +378,7 @@ int main(void)
     test_length();
     test_skuska_u2();
     test_nul_byte();
+    test_line_lost();
     test_no_handlers();
     test_small_buffer();
 

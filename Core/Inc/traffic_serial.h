@@ -120,6 +120,14 @@ void TrafficSerial_Init(const TrafficSerialHandlers *handlers);
  */
 size_t TrafficSerial_PutChar(char c, char *reply, size_t reply_size);
 
+/*
+ * Pri prijme sa stratili data (plny RX buffer alebo chyba UART). Rozpracovany
+ * riadok sa zahodi bez volania automatu, do reply sa zapise "ERR SYNTAX" s CRLF
+ * a vrati sa dlzka odpovede. Dalsi znak zacina novy riadok.
+ * Pre reply plati rovnake minimum ako pri TrafficSerial_PutChar.
+ */
+size_t TrafficSerial_LineLost(char *reply, size_t reply_size);
+
 /* Pomocne funkcie (pouzite vo vnutri, verejne kvoli testom) */
 int TrafficSerial_Parse(const char *line, SerialCommand *cmd);          /* 1 = platny prikaz, 0 = ERR SYNTAX */
 size_t TrafficSerial_FormatStatus(const SerialStatus *status, char *out, size_t out_size);
