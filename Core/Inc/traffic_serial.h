@@ -67,7 +67,8 @@ typedef enum
     SERIAL_RESULT_ERR_BUSY,
     SERIAL_RESULT_ERR_MODE,
     SERIAL_RESULT_ERR_STATE,
-    SERIAL_RESULT_ERR_CONFLICT
+    SERIAL_RESULT_ERR_CONFLICT,
+    SERIAL_RESULT_ERR_SYNTAX            /* automat odmietol parameter (parser ho bezne zachyti skor) */
 } SerialResult;
 
 /* Udaje pre vypis STATUS (vyplni automat) */
@@ -118,6 +119,14 @@ void TrafficSerial_Init(const TrafficSerialHandlers *handlers);
  * Riadok s nulovym bajtom 0x00 sa nevykona a dostane ERR SYNTAX.
  */
 size_t TrafficSerial_PutChar(char c, char *reply, size_t reply_size);
+
+/*
+ * Pri prijme sa stratili data (plny RX buffer alebo chyba UART). Rozpracovany
+ * riadok sa zahodi bez volania automatu, do reply sa zapise "ERR SYNTAX" s CRLF
+ * a vrati sa dlzka odpovede. Dalsi znak zacina novy riadok.
+ * Pre reply plati rovnake minimum ako pri TrafficSerial_PutChar.
+ */
+size_t TrafficSerial_LineLost(char *reply, size_t reply_size);
 
 /* Pomocne funkcie (pouzite vo vnutri, verejne kvoli testom) */
 int TrafficSerial_Parse(const char *line, SerialCommand *cmd);          /* 1 = platny prikaz, 0 = ERR SYNTAX */

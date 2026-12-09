@@ -58,6 +58,7 @@ const char *TrafficSerial_ResultText(SerialResult result)
         case SERIAL_RESULT_ERR_MODE:     return "ERR MODE";
         case SERIAL_RESULT_ERR_STATE:    return "ERR STATE";
         case SERIAL_RESULT_ERR_CONFLICT: return "ERR CONFLICT";
+        case SERIAL_RESULT_ERR_SYNTAX:   return "ERR SYNTAX";
         default:                         return "ERR BUSY";
     }
 }
@@ -270,6 +271,24 @@ void TrafficSerial_Init(const TrafficSerialHandlers *handlers)
     rx_overflow = 0;
     rx_invalid = 0;
     last_was_cr = 0;
+}
+
+size_t TrafficSerial_LineLost(char *reply, size_t reply_size)
+{
+    TextOut o = {reply, reply_size, 0};
+
+    /* poskodeny riadok sa zahodi vzdy, aj ked sa odpoved nezmesti */
+    rx_len = 0;
+    rx_overflow = 0;
+    rx_invalid = 0;
+    last_was_cr = 0;
+
+    if (reply == NULL || reply_size < TRAFFIC_SERIAL_REPLY_MAX)
+    {
+        return 0;
+    }
+    out_str(&o, "ERR SYNTAX\r\n");
+    return o.len;
 }
 
 size_t TrafficSerial_PutChar(char c, char *reply, size_t reply_size)

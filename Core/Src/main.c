@@ -26,6 +26,10 @@
 #include "traffic_gpio.h"
 #include "traffic_fsm.h"
 #include "traffic_inputs.h"
+#include "traffic_serial.h"
+#include "traffic_serial_link.h"
+#include "serial_port.h"
+#include "serial_service.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -111,6 +115,8 @@ int main(void)
   TrafficInputs_Init(HAL_GetTick());
   TrafficFsm_RegisterOutputCallback(apply_signals);   /* registracia pred spustenim automatu */
   TrafficFsm_Init(HAL_GetTick());
+  TrafficSerial_Init(TrafficSerialLink_Handlers());   /* registracia pred spustenim prijmu */
+  SerialPort_Init(&huart2);
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -123,6 +129,7 @@ int main(void)
     const uint32_t now_ms = HAL_GetTick();
     TrafficInputs_Update(now_ms);
     TrafficFsm_Update(now_ms, TrafficInputs_IsCarPresent(), TrafficInputs_TakePedestrianPress());
+    SerialService_Poll();   /* prikazy z terminalu -> protokol -> automat, odpoved na pozadi */
   }
   /* USER CODE END 3 */
 }
