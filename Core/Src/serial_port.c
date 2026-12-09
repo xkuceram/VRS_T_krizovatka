@@ -18,6 +18,7 @@ static uint16_t rx_buf[SERIAL_PORT_RX_SIZE];
 static volatile uint32_t rx_head = 0;      /* sem zapise dalsiu polozku prerusenie */
 static volatile uint32_t rx_tail = 0;      /* odtialto cita hlavna slucka */
 static volatile bool rx_discard = false;   /* zahadzuje sa zvysok poskodeneho riadka */
+static volatile bool rx_error_seen = false;/* chybny bajt uz spracoval RxCpltCallback */
 static volatile uint32_t rx_lost_count = 0;
 static uint8_t rx_byte;                    /* sem HAL prijme jeden bajt */
 
@@ -35,20 +36,27 @@ static void rx_start(void)
     (void)HAL_UART_Receive_IT(port_uart, &rx_byte, 1U);
 }
 
-/* Vola sa z prerusenia: data sa stratili. Vlozi znacku a zacne zahadzovat
- * zvysok riadka. Pocas zahadzovania sa druha znacka nevklada. */
-static void rx_mark_lost(void)
+static bool is_line_end(uint8_t b)
+{
+    return b == (uint8_t)'\r' || b == (uint8_t)'\n';
+}
+
+/*
+ * Vola sa z prerusenia: bajt b sa stratil (plny buffer) alebo prisiel s chybou.
+ * Rozpracovany riadok sa zneplatni znackou. Ak bol strateny bajt koniec riadka,
+ * riadok tym skoncil a dalsi prijem pokracuje hned normalne. Inak sa zvysok
+ * riadka zahodi az po najblizsi koniec riadka. Pocas zahadzovania sa druha
+ * znacka nevklada (jeden poskodeny riadok = jedna odpoved).
+ */
+static void rx_lost_byte(uint8_t b, bool value_known)
 {
     rx_lost_count = rx_lost_count + 1U;
-    if (!rx_discard)
+    if (!rx_discard && (rx_head - rx_tail) < SERIAL_PORT_RX_SIZE)
     {
-        if ((rx_head - rx_tail) < SERIAL_PORT_RX_SIZE)
-        {
-            rx_buf[rx_head & (SERIAL_PORT_RX_SIZE - 1U)] = (uint16_t)RX_MARK_LOST;
-            rx_head = rx_head + 1U;
-        }
-        rx_discard = true;
+        rx_buf[rx_head & (SERIAL_PORT_RX_SIZE - 1U)] = (uint16_t)RX_MARK_LOST;
+        rx_head = rx_head + 1U;
     }
+    rx_discard = !(value_known && is_line_end(b));
 }
 
 /* Vola sa z prerusenia pre kazdy prijaty bajt */
@@ -56,7 +64,7 @@ static void rx_store(uint8_t b)
 {
     if (rx_discard)
     {
-        if (b == (uint8_t)'\r' || b == (uint8_t)'\n')
+        if (is_line_end(b))
         {
             rx_discard = false;                     /* hranica riadka: dalej sa prijima normalne */
         }
@@ -69,7 +77,7 @@ static void rx_store(uint8_t b)
     }
     else
     {
-        rx_mark_lost();                             /* plny buffer, bajt sa stratil */
+        rx_lost_byte(b, true);                      /* plny buffer, bajt sa stratil */
     }
 }
 
@@ -106,6 +114,7 @@ void SerialPort_Init(UART_HandleTypeDef *huart)
     tx_head = tx_tail = 0;
     tx_busy = false;
     rx_discard = false;
+    rx_error_seen = false;
     rx_lost_count = 0;
     rx_start();
 }
@@ -174,7 +183,19 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
     {
         return;
     }
-    rx_store(rx_byte);
+    /* HAL pri chybe (PE, FE, NE, ORE) nastavi ErrorCode este pred tymto callbackom
+     * a az po nom zavola HAL_UART_ErrorCallback. Bajt s chybou sa preto nesmie
+     * zaradit ako platny znak - inak by sa napr. poskodeny koncovy LF vykonal.
+     * ErrorCode treba precitat skor, nez ho rx_start (HAL_UART_Receive_IT) vynuluje. */
+    if (huart->ErrorCode != HAL_UART_ERROR_NONE)
+    {
+        rx_lost_byte(rx_byte, true);
+        rx_error_seen = true;                       /* ErrorCallback uz stratu nezapocita znova */
+    }
+    else
+    {
+        rx_store(rx_byte);
+    }
     rx_start();                                     /* hned cakame na dalsi bajt */
 }
 
@@ -195,8 +216,17 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
         return;
     }
     /* Pri chybe (napr. pretecenie ORE, chyba ramca FE) sa bajt stratil alebo je
-     * poskodeny. Rozpracovany riadok sa zneplatni a HAL prijem znova spusti,
+     * poskodeny. Ak ho uz spracoval RxCpltCallback, riadok je zneplatneny.
+     * Inak (chyba bez prijateho bajtu) sa zneplatni teraz - hodnota straty nie je
+     * znama, preto sa zvysok riadka zahodi. Prijem sa vzdy znova spusti,
      * inak by zariadenie prestalo prijimat prikazy. */
-    rx_mark_lost();
+    if (rx_error_seen)
+    {
+        rx_error_seen = false;
+    }
+    else
+    {
+        rx_lost_byte(0U, false);
+    }
     rx_start();
 }

@@ -11,10 +11,12 @@
  *     hlavna slucka na odoslanie necaka.
  *
  * Strata dat pri prijme (plny RX buffer alebo chyba UART, napr. pretecenie ORE
- *  ci chyba ramca FE) sa nezamlci. Do RX buffera sa na miesto straty vlozi
+ * ci chyba ramca FE) sa nezamlci. Do RX buffera sa na miesto straty vlozi
  * znacka SERIAL_PORT_RX_LOST a zvysok poskodeneho riadka sa zahodi az po
- * najblizsi koniec riadka (CR alebo LF). Prijem tak pokracuje od hranice riadka
- * a z poskodeneho prikazu nemoze vzniknut iny platny prikaz.
+ * najblizsi koniec riadka (CR alebo LF). Ak bol strateny alebo chybny bajt
+ * sam koncom riadka, riadok tym skoncil a dalsi prikaz sa prijme normalne.
+ * Bajt s chybou UART sa nikdy nezaradi ako platny znak. Prijem tak pokracuje
+ * od hranice riadka a z poskodeneho prikazu nemoze vzniknut iny platny prikaz.
  *
  * Index, ktory meni prerusenie a cita hlavna slucka (alebo naopak), je "volatile".
  * Kazdy index zapisuje iba jedna strana, preto netreba zakazovat prerusenia
