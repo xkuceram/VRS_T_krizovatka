@@ -18,9 +18,16 @@ typedef enum
     HAL_TIMEOUT
 } HAL_StatusTypeDef;
 
+/* kody chyb ako v stm32f3xx_hal_uart.h */
+#define HAL_UART_ERROR_NONE  0x00000000U
+#define HAL_UART_ERROR_PE    0x00000001U
+#define HAL_UART_ERROR_NE    0x00000002U
+#define HAL_UART_ERROR_FE    0x00000004U
+#define HAL_UART_ERROR_ORE   0x00000008U
+
 typedef struct
 {
-    int id;
+    volatile uint32_t ErrorCode;   /* HAL ho nastavi pri chybe este pred RxCpltCallback */
 } UART_HandleTypeDef;
 
 HAL_StatusTypeDef HAL_UART_Receive_IT(UART_HandleTypeDef *huart, uint8_t *data, uint16_t size);

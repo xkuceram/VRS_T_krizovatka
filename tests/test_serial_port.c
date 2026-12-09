@@ -40,11 +40,11 @@ static size_t wire_len = 0;
 
 HAL_StatusTypeDef HAL_UART_Receive_IT(UART_HandleTypeDef *huart, uint8_t *data, uint16_t size)
 {
-    (void)huart;
     if (rx_armed || size != 1U)
     {
         return HAL_BUSY;
     }
+    huart->ErrorCode = HAL_UART_ERROR_NONE;        /* ako UART_Start_Receive_IT v HAL */
     rx_target = data;
     rx_armed = 1;
     return HAL_OK;
@@ -83,7 +83,27 @@ static void uart_rx(const char *s)
     }
 }
 
-/* chyba UART (napr. ORE alebo FE): HAL ukonci prijem a zavola ErrorCallback */
+/*
+ * Bajt prijaty s chybou - presne poradie z HAL_UART_IRQHandler:
+ * HAL nastavi ErrorCode, potom RxISR zavola RxCpltCallback a az potom ErrorCallback.
+ * blocking = 1: chyba ORE, HAL po RxCpltCallback ukonci prijem (UART_EndRxTransfer).
+ */
+static void uart_rx_error_byte(char b, uint32_t error, int blocking)
+{
+    CHECK(rx_armed, "prijem nie je spusteny");
+    huart2.ErrorCode = error;
+    rx_armed = 0;
+    *rx_target = (uint8_t)b;
+    HAL_UART_RxCpltCallback(&huart2);
+    if (blocking)
+    {
+        rx_armed = 0;
+    }
+    HAL_UART_ErrorCallback(&huart2);
+    huart2.ErrorCode = HAL_UART_ERROR_NONE;
+}
+
+/* chyba UART bez prijateho bajtu: HAL ukonci prijem a zavola iba ErrorCallback */
 static void uart_error(void)
 {
     rx_armed = 0;
@@ -269,6 +289,101 @@ static void test_uart_error(void)
     expect_wire(STATUS_REPLY);
 }
 
+static void test_error_byte_order(void)
+{
+    char expected[256];
+
+    printf("\nChybny bajt: HAL vola RxCpltCallback skor ako ErrorCallback\n");
+
+    printf("  chyba ramca (FE) na koncovom LF - prikaz sa nesmie vykonat\n");
+    start();
+    uart_rx("SET A GREEN");
+    uart_rx_error_byte('\n', HAL_UART_ERROR_FE, 0);
+    run_until_idle();
+    expect_wire("ERR SYNTAX\r\n");
+    CHECK(calls_signal == 0, "poskodeny SET sa nesmie odovzdat automatu");
+    CHECK(rx_armed, "prijem ma bezat dalej");
+    printf("  prvy STATUS po chybe dostane odpoved\n");
+    wire_len = 0; wire[0] = '\0';
+    uart_rx("STATUS\n");
+    run_until_idle();
+    expect_wire(STATUS_REPLY);
+
+    printf("  pretecenie (ORE, blokujuca chyba) na koncovom LF\n");
+    start();
+    uart_rx("SET A GREEN");
+    uart_rx_error_byte('\n', HAL_UART_ERROR_ORE, 1);
+    CHECK(rx_armed, "po blokujucej chybe sa prijem nespustil znova");
+    uart_rx("STATUS\n");
+    run_until_idle();
+    snprintf(expected, sizeof expected, "ERR SYNTAX\r\n%s", STATUS_REPLY);
+    expect_wire(expected);
+    CHECK(calls_signal == 0, "poskodeny SET sa nesmie odovzdat automatu");
+
+    printf("  chyba na CR z CRLF - nasledujuci LF ani dalsi prikaz sa nezahodia\n");
+    start();
+    uart_rx("SET A GREEN");
+    uart_rx_error_byte('\r', HAL_UART_ERROR_NE, 0);
+    uart_rx("\n");
+    uart_rx("STATUS\r\n");
+    run_until_idle();
+    expect_wire(expected);
+    CHECK(calls_signal == 0, "poskodeny SET sa nesmie odovzdat automatu");
+
+    printf("  chyba na znaku uprostred - zvysok riadka sa zahodi\n");
+    start();
+    uart_rx("SET A");
+    uart_rx_error_byte('_', HAL_UART_ERROR_FE, 0);
+    uart_rx("S GREEN\n");
+    uart_rx("STATUS\n");
+    run_until_idle();
+    expect_wire(expected);
+    CHECK(calls_signal == 0, "poskodeny SET sa nesmie odovzdat automatu");
+    CHECK(SerialPort_RxLostCount() == 1U, "jedna chyba sa ma zapocitat raz, nie %u-krat",
+          (unsigned)SerialPort_RxLostCount());
+}
+
+static void test_overflow_on_line_end(void)
+{
+    char expected[512];
+
+    printf("\nPretecenie RX presne na konci riadka\n");
+
+    printf("  strateny LF - prvy STATUS po strate dostane odpoved\n");
+    start();
+    for (int i = 0; i < 5; i++)
+    {
+        uart_rx("MODE DEMO\n");                     /* 5 x 10 B = 50 B */
+    }
+    uart_rx("SET A_S GREEN");                       /* + 13 B = 63 B, RX buffer je plny */
+    uart_rx("\n");                                  /* tento LF sa stratil */
+    run_until_idle();
+    uart_rx("STATUS\n");
+    run_until_idle();
+    snprintf(expected, sizeof expected, "OK\r\nOK\r\nOK\r\nOK\r\nOK\r\nERR SYNTAX\r\n%s", STATUS_REPLY);
+    expect_wire(expected);
+    CHECK(calls_mode == 5 && calls_signal == 0, "vykonane MODE %d (ocakavane 5), SET %d (ocakavane 0)",
+          calls_mode, calls_signal);
+
+    printf("  strateny CR aj LF z CRLF - prvy STATUS po strate dostane odpoved\n");
+    start();
+    for (int i = 0; i < 3; i++)
+    {
+        uart_rx("MODE DEMO\r\n");                   /* 3 x 11 B = 33 B */
+    }
+    uart_rx("MODE DEMO\n");                         /* + 10 B */
+    uart_rx("STATUS\n");                            /* + 7 B = 50 B */
+    uart_rx("SET A_S GREEN");                       /* + 13 B = 63 B */
+    uart_rx("\r\n");                                /* CR aj LF sa stratili */
+    run_until_idle();
+    uart_rx("STATUS\r\n");
+    run_until_idle();
+    snprintf(expected, sizeof expected, "OK\r\nOK\r\nOK\r\nOK\r\n%sERR SYNTAX\r\n%s", STATUS_REPLY, STATUS_REPLY);
+    expect_wire(expected);
+    CHECK(calls_mode == 4 && calls_signal == 0, "vykonane MODE %d (ocakavane 4), SET %d (ocakavane 0)",
+          calls_mode, calls_signal);
+}
+
 static void test_tx_full(void)
 {
     printf("\nPlny TX buffer - pomala linka\n");
@@ -336,6 +451,8 @@ int main(void)
     test_normal();
     test_rx_overflow();
     test_uart_error();
+    test_error_byte_order();
+    test_overflow_on_line_end();
     test_tx_full();
     test_tx_full_and_rx_overflow();
     printf("\nVysledok: %d kontrol, %d chyb\n", checks, failures);
